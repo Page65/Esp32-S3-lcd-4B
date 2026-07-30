@@ -1,0 +1,102 @@
+substitutions:
+  name: esp32-s3-lcd-4b-display-hello-world
+  friendly_name: ESP32-S3-LCD-4B Display Hello World
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+logger:
+  level: DEBUG
+api:
+  encryption:
+    key: !secret api_encryption_key
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+# --- I2C bus ---
+# TODO/UNVERIFIED: sda/scl below are a placeholder guess, not confirmed for
+# this exact board revision. Waveshare's official demo zip
+# (files.waveshare.com/wiki/ESP32-S3-Touch-LCD-4B/ESP32-S3-Touch-LCD-4B-Demos.zip)
+# ships a pin_config.h with the authoritative numbers, but this environment's
+# network policy blocks fetching that file. Before relying on this config,
+# download that zip yourself and confirm sda/scl against pin_config.h, or
+# just flash with scan: true and check the logs - the io_expander (0x20),
+# gt911 touch (0x14), and axp2101 PMU should all show up if the pins are right.
+i2c:
+  sda: 8
+  scl: 9
+  scan: true
+
+# I/O expander (XCA9554, I2C-compatible with PCA9554) - drives CS/CLK/MOSI
+# for the ST7701's command interface, since those lines aren't wired to
+# direct ESP32 GPIOs on this board.
+pca9554:
+  - id: io_expander
+    address: 0x20
+
+spi:
+  clk_pin:
+    pca9554: io_expander
+    number: 0
+  mosi_pin:
+    pca9554: io_expander
+    number: 2
+
+display:
+  - platform: st7701s
+    id: main_display
+    update_interval: never
+    color_order: RGB
+    dimensions:
+      width: 480
+      height: 480
+    cs_pin:
+      pca9554: io_expander
+      number: 7
+    de_pin: 17
+    pclk_pin: 9
+    hsync_pin: 46
+    vsync_pin: 3
+    data_pins:
+      red: [10, 11, 12, 13, 14]
+      green: [21, 8, 18, 45, 38, 39]
+      blue: [40, 41, 42, 2, 1]
+    lambda: |-
+      it.print(240, 240, id(hello_font), TextAlign::CENTER, "Hello, World!");
+
+output:
+  - platform: gpio
+    id: backlight_output
+    pin: 4
+
+light:
+  - platform: binary
+    id: backlight
+    output: backlight_output
+    name: "${friendly_name} Backlight"
+    restore_mode: ALWAYS_ON
+
+font:
+  - file: "gfonts://Roboto"
+    id: hello_font
+    size: 48
