@@ -34,22 +34,18 @@ ota:
     password: !secret ota_password
 
 # --- I2C bus ---
-# TODO/UNVERIFIED: sda/scl below are a placeholder guess, not confirmed for
-# this exact board revision. Waveshare's official demo zip
-# (files.waveshare.com/wiki/ESP32-S3-Touch-LCD-4B/ESP32-S3-Touch-LCD-4B-Demos.zip)
-# ships a pin_config.h with the authoritative numbers, but this environment's
-# network policy blocks fetching that file. Before relying on this config,
-# download that zip yourself and confirm sda/scl against pin_config.h, or
-# just flash with scan: true and check the logs - the io_expander (0x20),
-# gt911 touch (0x14), and axp2101 PMU should all show up if the pins are right.
+# Confirmed from Waveshare's official schematic (ESP32-S3-WROOM-1-N16R8,
+# pins 24/25): this is the "AUDIO_SDA"/"AUDIO_SCL" net, shared by the
+# IO expander, AXP2101 PMU, RTC, IMU, audio codec, and the GT911 touch chip.
 i2c:
-  sda: 8
-  scl: 9
+  sda: 47
+  scl: 48
   scan: true
 
-# I/O expander (XCA9554, I2C-compatible with PCA9554) - drives CS/CLK/MOSI
-# for the ST7701's command interface, since those lines aren't wired to
-# direct ESP32 GPIOs on this board.
+# I/O expander (XCA9554, register-compatible with PCA9554). Per the same
+# schematic, it drives the ST7701's 3-wire command interface (EXIO0=CS,
+# EXIO1=SDA/MOSI, EXIO2=SCL/CLK) and the touch chip's RESET/INT lines
+# (EXIO5=TP_RST, EXIO6=TP_INT).
 pca9554:
   - id: io_expander
     address: 0x20
@@ -57,10 +53,10 @@ pca9554:
 spi:
   clk_pin:
     pca9554: io_expander
-    number: 0
+    number: 2
   mosi_pin:
     pca9554: io_expander
-    number: 2
+    number: 1
 
 display:
   - platform: st7701s
@@ -72,7 +68,7 @@ display:
       height: 480
     cs_pin:
       pca9554: io_expander
-      number: 7
+      number: 0
     de_pin: 17
     pclk_pin: 9
     hsync_pin: 46
@@ -83,6 +79,17 @@ display:
       blue: [40, 41, 42, 2, 1]
     lambda: |-
       it.print(240, 240, id(hello_font), TextAlign::CENTER, "Hello, World!");
+
+touchscreen:
+  - platform: gt911
+    id: touch
+    address: 0x14
+    interrupt_pin:
+      pca9554: io_expander
+      number: 6
+    reset_pin:
+      pca9554: io_expander
+      number: 5
 
 output:
   - platform: gpio
