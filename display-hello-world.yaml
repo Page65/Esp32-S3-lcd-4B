@@ -61,7 +61,7 @@ spi:
 display:
   - platform: st7701s
     id: main_display
-    update_interval: never
+    update_interval: 1s
     color_order: RGB
     dimensions:
       width: 480
