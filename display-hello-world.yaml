@@ -58,6 +58,21 @@ spi:
     pca9554: io_expander
     number: 1
 
+# The LCD panel's own VCC pin (J2 pin 5 on the schematic) is gated through
+# this expander pin, separate from the WROOM/touch supply - without it
+# driven high the panel has no power at all, regardless of what the RGB/
+# SPI buses are doing. setup_priority forces this on before the display
+# component runs its (one-time) init sequence.
+switch:
+  - platform: gpio
+    id: lcd_power_enable
+    name: "${friendly_name} LCD Power"
+    pin:
+      pca9554: io_expander
+      number: 7
+    restore_mode: ALWAYS_ON
+    setup_priority: 900
+
 display:
   - platform: st7701s
     id: main_display
