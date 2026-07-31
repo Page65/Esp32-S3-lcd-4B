@@ -77,6 +77,13 @@ display:
   - platform: st7701s
     id: main_display
     update_interval: 1s
+    # Not set anywhere before - ESPHome's SPI default (MODE0) is very
+    # commonly wrong for ST7701 boards whose command interface runs over
+    # an IO-expander-driven soft SPI bus like this one; every init-sequence
+    # byte gets sampled on the wrong clock edge and the panel silently
+    # never leaves its post-reset "display off" state, which looks
+    # identical from software to everything working (no error is raised).
+    spi_mode: MODE3
     color_order: RGB
     dimensions:
       width: 480
