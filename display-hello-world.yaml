@@ -102,21 +102,26 @@ display:
     lambda: |-
       it.print(240, 240, id(hello_font), TextAlign::CENTER, "Hello, World!");
 
+# Waveshare's own demo explicitly skips any manual reset/address-select
+# dance for this chip ("I2C address initialization procedure skipped -
+# using default GT9xx setup") and just talks to it at its default address -
+# which is why our own reset_pin/interrupt_pin toggling (through the same
+# slow expander) was landing on a different, inconsistent address every
+# other boot. Dropping reset_pin/interrupt_pin and using the schema
+# default address (0x5D) instead of the hardcoded 0x14 to match.
 touchscreen:
   - platform: gt911
     id: touch
-    address: 0x14
-    interrupt_pin:
-      pca9554: io_expander
-      number: 6
-    reset_pin:
-      pca9554: io_expander
-      number: 5
 
 output:
+  # Confirmed from Waveshare's own demo log: it computes brightness then
+  # writes an inverted value to this pin ("flipped LCD backlight: 0%
+  # (original: 100%)") - this board's backlight control is active-low, so
+  # without `inverted: true` a logical "on" was actually turning it off.
   - platform: gpio
     id: backlight_output
     pin: 4
+    inverted: true
 
 light:
   - platform: binary
