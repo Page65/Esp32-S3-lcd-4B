@@ -6,9 +6,31 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   on_boot:
-    priority: -100
-    then:
-      - component.update: main_display
+    # Confirmed by another ESP32-S3-Touch-LCD-4B owner (Home Assistant
+    # community forum, "Waveshare ESP32-S3 LCD Touch 4"" thread): after a
+    # true power cycle, the PCA9554 resets to its power-on default (pins
+    # as floating inputs) before ESPHome's spi/display components have
+    # configured them, and the very first init-sequence bytes get lost -
+    # backlight (a separate circuit) still comes on, but the panel never
+    # leaves its post-reset blank state. A warm OTA reboot never hits this
+    # because the expander was already configured from the prior session.
+    # Priority 600 runs this before the spi/display components initialize.
+    - priority: 600
+      then:
+        - logger.log: "Pre-configuring LCD SPI expander pins"
+        - lambda: |-
+            // EXIO0 = CS, idle inactive HIGH
+            id(io_expander)->pin_mode(0, esphome::gpio::FLAG_OUTPUT);
+            id(io_expander)->digital_write(0, true);
+            // EXIO1 = MOSI, idle LOW
+            id(io_expander)->pin_mode(1, esphome::gpio::FLAG_OUTPUT);
+            id(io_expander)->digital_write(1, false);
+            // EXIO2 = CLK, idle LOW
+            id(io_expander)->pin_mode(2, esphome::gpio::FLAG_OUTPUT);
+            id(io_expander)->digital_write(2, false);
+    - priority: -100
+      then:
+        - component.update: main_display
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -55,6 +77,11 @@ pca9554:
     address: 0x20
 
 spi:
+  # Explicit, matching the working forum config - our own log showed
+  # "Using HW SPI: SPI2_HOST" despite every pin being behind an I2C
+  # expander (not a real hardware-SPI-capable pin), which shouldn't be
+  # possible; forcing bit-banged mode removes that ambiguity entirely.
+  interface: software
   clk_pin:
     pca9554: io_expander
     number: 2
