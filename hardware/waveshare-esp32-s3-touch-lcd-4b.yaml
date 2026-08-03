@@ -1,0 +1,151 @@
+# Hardware configuration file for the Waveshare ESP32-S3-Touch-LCD-4B
+# https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-4B
+#
+# 480x480 ST7701S RGB panel + GT911 touch + a PCA9554-compatible (XCA9554)
+# IO expander, on an ESP32-S3-WROOM-1-N16R8.
+#
+# Not to be confused with the sibling "waveshare-esp32-s3-touch-lcd-4-v4.yaml"
+# board (a different, similarly-named product) - this file was adapted from
+# that one since it's the closest architectural match in this repo (same
+# MCU, same st7701s/gt911 drivers), but two things are genuinely different
+# on the 4B and are called out inline below:
+#   - the ST7701's CS/SDA/SCL command lines run through the IO expander
+#     here, not direct GPIOs
+#   - the backlight is active-low
+#
+# All pin numbers below were verified against Waveshare's official
+# schematic (tracing the actual ESP32-S3-WROOM-1-N16R8 symbol), and the
+# power-on-reset workaround was confirmed working across a real power
+# cycle, not just a warm reboot.
+
+esphome:
+  min_version: 2026.4.0
+  project:
+    name: "Waveshare.ESP32-S3-Touch-LCD-4B"
+    version: "1.0"
+  # A true power-on reset leaves the IO expander's pins as floating
+  # inputs. Without configuring them before the spi/display components
+  # start (priority 600 runs before their default setup), the ST7701's
+  # init sequence can lose its first bytes on a cold boot - the panel
+  # stays blank (backlight still comes on, since that's a separate
+  # circuit) even though everything works fine after a warm reboot.
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            // EXIO0 = LCD CS, idle inactive HIGH
+            id(expander)->pin_mode(0, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(0, true);
+            // EXIO1 = LCD MOSI, idle LOW
+            id(expander)->pin_mode(1, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(1, false);
+            // EXIO2 = LCD CLK, idle LOW
+            id(expander)->pin_mode(2, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(2, false);
+            // EXIO7 = LCD panel VCC enable - the panel's own power pin is
+            // gated through this line, separate from the WROOM/touch
+            // supply; without it the panel has no power at all.
+            id(expander)->pin_mode(7, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(7, true);
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      execute_from_psram: true
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+preferences:
+  flash_write_interval: 5min
+
+i2c:
+  - id: bus_a
+    sda: 47
+    scl: 48
+    scan: true
+    frequency: 400kHz
+
+# XCA9554, register-compatible with PCA9554.
+pca9554:
+  - id: expander
+    i2c_id: bus_a
+    address: 0x20
+
+# Waveshare's own demo firmware skips any manual reset/address-select
+# dance for this chip ("I2C address initialization procedure skipped -
+# using default GT9xx setup") and just talks to it at its default
+# address. Toggling reset/interrupt through the same IO expander (as the
+# sibling 4-V4 file does for its board) was found to race and land the
+# chip at a different, inconsistent I2C address on alternating boots -
+# so this file deliberately omits reset_pin/interrupt_pin.
+touchscreen:
+  - platform: gt911
+    id: my_touchscreen
+    i2c_id: bus_a
+    display: my_display
+
+spi:
+  - id: lcd_spi
+    # Every pin on this bus is behind the I2C expander, not a real
+    # hardware-SPI-capable GPIO - force bit-banged mode explicitly rather
+    # than relying on an implicit fallback.
+    interface: software
+    clk_pin:
+      pca9554: expander
+      number: 2 # EXIO2
+    mosi_pin:
+      pca9554: expander
+      number: 1 # EXIO1
+
+display:
+  - platform: st7701s
+    id: my_display
+    update_interval: never
+    auto_clear_enabled: false
+    data_rate: 1MHz
+    spi_mode: MODE3
+    color_order: RGB
+    invert_colors: true
+    dimensions:
+      width: 480
+      height: 480
+    cs_pin:
+      pca9554: expander
+      number: 0 # EXIO0
+    de_pin: 17
+    pclk_pin: 9
+    hsync_pin: 46
+    vsync_pin: 3
+    pclk_frequency: 16MHz
+    pclk_inverted: false
+    data_pins:
+      red: [10, 11, 12, 13, 14]
+      green: [21, 8, 18, 45, 38, 39]
+      blue: [40, 41, 42, 2, 1]
+
+# Backlight is active-low (Waveshare's own demo log: "Setting flipped LCD
+# backlight: 0% (original: 100%)" - full brightness writes the pin low).
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: 4
+    frequency: 5kHz
+    inverted: true
+    min_power: 5%
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    id: display_backlight
+    name: "Display Backlight"
+    restore_mode: ALWAYS_ON
+
+# Special LVGL settings required for this display
+lvgl:
+  rotation: ${rotation | default("0")}
