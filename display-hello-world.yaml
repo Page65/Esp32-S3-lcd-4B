@@ -128,6 +128,15 @@ display:
     # identical from software to everything working (no error is raised).
     spi_mode: MODE3
     color_order: RGB
+    # Matching the other confirmed-working config for this board (which
+    # uses the mipi_rgb platform instead of st7701s): it sets these
+    # explicitly rather than relying on our platform's defaults
+    # (pclk_inverted defaults to true here; invert_colors defaults to
+    # false). Bringing our values in line in case either affects the
+    # panel's own init response, even though they didn't stop the panel
+    # from working on a warm boot.
+    invert_colors: true
+    pclk_inverted: false
     dimensions:
       width: 480
       height: 480
