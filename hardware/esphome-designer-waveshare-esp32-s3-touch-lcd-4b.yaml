@@ -1,0 +1,168 @@
+# ============================================================================
+# TARGET DEVICE: Waveshare ESP32-S3-Touch-LCD-4B
+# Name: Waveshare ESP32-S3-Touch-LCD-4B
+# Resolution: 480x480
+# Shape: rect
+# Orientation: landscape
+# Inverted: true
+# Dark Mode: disabled
+# Refresh Interval: 1000
+# ============================================================================
+# ESPHome YAML - Hardware Recipe for ESPHome Designer
+# (https://koosoli.github.io/ESPHomeDesigner/)
+# ============================================================================
+#         - Display Platform: st7701s (480x480 RGB panel)
+#         - PSRAM: Yes (Octal, 80MHz)
+#         - Touchscreen: GT911 (I2C)
+#         - IO Expander: XCA9554 / PCA9554-compatible - the ST7701's
+#           command interface (CS/SDA/SCL) and the panel's own power
+#           enable line run through this expander, not direct GPIOs
+#         - Framework: ESP-IDF with execute_from_psram
+# ============================================================================
+#
+# Pin mapping verified against Waveshare's official schematic (the actual
+# ESP32-S3-WROOM-1-N16R8 module symbol), and confirmed working on real
+# hardware across a full power cycle - see:
+# https://github.com/page65/esp32-s3-lcd-4b (hello-world.yaml,
+# display-hello-world.yaml) for the full bring-up history, and
+# hardware/waveshare-esp32-s3-touch-lcd-4b.yaml in this same repo for the
+# equivalent esphome-modular-lvgl-buttons hardware file this was adapted
+# from.
+#
+# SETUP INSTRUCTIONS:
+#
+# STEP 1: Create a new device in ESPHome
+#         - Select: ESP32-S3
+#         - Framework: ESP-IDF (required)
+#
+# STEP 2: Paste this snippet into your device YAML (below your own
+#         esphome:/wifi:/api:/ota: sections - this recipe only supplies
+#         hardware-specific configuration).
+#
+# ============================================================================
+
+esphome:
+  min_version: 2026.4.0
+  platformio_options:
+    board_build.flash_mode: dio
+  # A true power-on reset leaves the IO expander's pins as floating
+  # inputs. Configuring them before the spi/display components start
+  # (priority 600 runs before their default setup) avoids losing the
+  # ST7701 init sequence's first bytes on a cold boot - without this the
+  # panel stays blank (backlight still comes on, since that's a separate
+  # circuit) even though everything works fine after a warm reboot.
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          // EXIO0 = LCD CS, idle inactive HIGH
+          id(expander)->pin_mode(0, esphome::gpio::FLAG_OUTPUT);
+          id(expander)->digital_write(0, true);
+          // EXIO1 = LCD MOSI, idle LOW
+          id(expander)->pin_mode(1, esphome::gpio::FLAG_OUTPUT);
+          id(expander)->digital_write(1, false);
+          // EXIO2 = LCD CLK, idle LOW
+          id(expander)->pin_mode(2, esphome::gpio::FLAG_OUTPUT);
+          id(expander)->digital_write(2, false);
+          // EXIO7 = LCD panel VCC enable
+          id(expander)->pin_mode(7, esphome::gpio::FLAG_OUTPUT);
+          id(expander)->digital_write(7, true);
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      execute_from_psram: true
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+preferences:
+  flash_write_interval: 5min
+
+i2c:
+  - id: bus_a
+    sda: 47
+    scl: 48
+    scan: true
+    frequency: 400kHz
+
+# XCA9554, register-compatible with PCA9554.
+pca9554:
+  - id: expander
+    i2c_id: bus_a
+    address: 0x20
+
+# Backlight is active-low and genuinely PWM-dimmable on this board
+# (Waveshare's own demo log: "Setting flipped LCD backlight: 0% (original:
+# 100%)" - full brightness writes the pin low).
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: 4
+    frequency: 5kHz
+    inverted: true
+    min_power: 5%
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    id: display_backlight
+    name: "Display Backlight"
+    default_transition_length: 1s
+    gamma_correct: 2.8
+    restore_mode: ALWAYS_ON
+
+# Waveshare's own demo firmware skips any manual reset/address-select
+# dance for this chip and just talks to it at its default address -
+# toggling reset/interrupt through the same IO expander was found to race
+# and land the chip at a different, inconsistent I2C address on
+# alternating boots, so reset_pin/interrupt_pin are deliberately omitted.
+touchscreen:
+  - platform: gt911
+    id: my_touchscreen
+    i2c_id: bus_a
+    display: my_display
+
+spi:
+  - id: lcd_spi
+    # Every pin on this bus is behind the I2C expander, not a real
+    # hardware-SPI-capable GPIO - force bit-banged mode explicitly.
+    interface: software
+    clk_pin:
+      pca9554: expander
+      number: 2 # EXIO2
+    mosi_pin:
+      pca9554: expander
+      number: 1 # EXIO1
+
+display:
+  - platform: st7701s
+    id: my_display
+    update_interval: 1s
+    auto_clear_enabled: true
+    data_rate: 1MHz
+    spi_mode: MODE3
+    color_order: RGB
+    invert_colors: true
+    dimensions:
+      width: 480
+      height: 480
+    cs_pin:
+      pca9554: expander
+      number: 0 # EXIO0
+    de_pin: 17
+    pclk_pin: 9
+    hsync_pin: 46
+    vsync_pin: 3
+    pclk_frequency: 16MHz
+    pclk_inverted: false
+    data_pins:
+      red: [10, 11, 12, 13, 14]
+      green: [21, 8, 18, 45, 38, 39]
+      blue: [40, 41, 42, 2, 1]
+    # __LAMBDA_PLACEHOLDER__
