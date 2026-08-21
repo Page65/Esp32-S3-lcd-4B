@@ -1,0 +1,326 @@
+esphome:
+  name: bedsideclock
+  friendly_name: "Bedside Pannel "
+
+  # A true power-on reset leaves the IO expander's pins as floating
+  # inputs. Configuring them before the spi/display components start
+  # (priority 600 runs before their default setup) avoids losing the
+  # ST7701 init sequence's first bytes on a cold boot - without this the
+  # panel stays blank (backlight still comes on, since that's a separate
+  # circuit) even though everything works fine after a warm reboot.
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            // EXIO0 = LCD CS, idle inactive HIGH
+            id(expander)->pin_mode(0, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(0, true);
+            // EXIO1 = LCD MOSI, idle LOW
+            id(expander)->pin_mode(1, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(1, false);
+            // EXIO2 = LCD CLK, idle LOW
+            id(expander)->pin_mode(2, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(2, false);
+            // EXIO7 = LCD panel VCC enable
+            id(expander)->pin_mode(7, esphome::gpio::FLAG_OUTPUT);
+            id(expander)->digital_write(7, true);
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      execute_from_psram: true
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+preferences:
+  flash_write_interval: 5min
+
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Bedsideclock Fallback Hotspot"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# ============================================================================
+# Hardware: Waveshare ESP32-S3-Touch-LCD-4B
+# Pin mapping verified against Waveshare's official schematic; cold-boot
+# workaround confirmed working across a full power cycle.
+# ============================================================================
+
+i2c:
+  - id: bus_a
+    sda: 47
+    scl: 48
+    scan: true
+    frequency: 400kHz
+
+# XCA9554, register-compatible with PCA9554.
+pca9554:
+  - id: expander
+    i2c_id: bus_a
+    address: 0x20
+
+# Backlight is active-low and genuinely PWM-dimmable on this board
+# (Waveshare's own demo log: "Setting flipped LCD backlight: 0% (original:
+# 100%)" - full brightness writes the pin low).
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: 4
+    frequency: 5kHz
+    inverted: true
+    min_power: 5%
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    id: display_backlight
+    name: "Display Backlight"
+    default_transition_length: 1s
+    gamma_correct: 2.8
+    restore_mode: ALWAYS_ON
+
+# Waveshare's own demo firmware skips any manual reset/address-select
+# dance for this chip and just talks to it at its default address -
+# toggling reset/interrupt through the same IO expander was found to race
+# and land the chip at a different, inconsistent I2C address on
+# alternating boots, so reset_pin/interrupt_pin are deliberately omitted.
+touchscreen:
+  - platform: gt911
+    id: my_touchscreen
+    i2c_id: bus_a
+    display: my_display
+    transform:
+      swap_xy: false
+      mirror_x: false
+      mirror_y: false
+
+spi:
+  - id: lcd_spi
+    # Every pin on this bus is behind the I2C expander, not a real
+    # hardware-SPI-capable GPIO - force bit-banged mode explicitly.
+    interface: software
+    clk_pin:
+      pca9554: expander
+      number: 2 # EXIO2
+    mosi_pin:
+      pca9554: expander
+      number: 1 # EXIO1
+
+display:
+  - platform: st7701s
+    id: my_display
+    update_interval: 1s
+    auto_clear_enabled: true
+    data_rate: 1MHz
+    spi_mode: MODE3
+    color_order: RGB
+    invert_colors: true
+    dimensions:
+      width: 480
+      height: 480
+    cs_pin:
+      pca9554: expander
+      number: 0 # EXIO0
+    de_pin: 17
+    pclk_pin: 9
+    hsync_pin: 46
+    vsync_pin: 3
+    pclk_frequency: 16MHz
+    pclk_inverted: false
+    rotation: 0
+    data_pins:
+      red: [10, 11, 12, 13, 14]
+      green: [21, 8, 18, 45, 38, 39]
+      blue: [40, 41, 42, 2, 1]
+    lambda: |-
+      const auto COLOR_WHITE = Color(0, 0, 0); // Inverted for e-ink
+      const auto COLOR_BLACK = Color(255, 255, 255); // Inverted for e-ink
+      const auto COLOR_RED = Color(255, 0, 0);
+      const auto COLOR_GREEN = Color(0, 255, 0);
+      const auto COLOR_BLUE = Color(0, 0, 255);
+      const auto COLOR_YELLOW = Color(255, 255, 0);
+      const auto COLOR_ORANGE = Color(255, 165, 0);
+      auto color_off = COLOR_WHITE;
+      auto color_on = COLOR_BLACK;
+
+      // Helper to print text with word-wrap at widget boundary
+      auto print_wrapped_text = [&](int x, int y, int max_w, int line_h, esphome::font::Font *font, Color color, TextAlign align, const char* text) {
+        if (!text || max_w <= 0) return;
+        int cx = x;
+        int cy = y;
+        std::string line;
+        std::string word;
+        const char* p = text;
+        while (*p) {
+          bool is_space = (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t');
+          if (is_space) {
+            if (!word.empty()) {
+              int ww, wh, wbl, wx;
+              font->measure(word.c_str(), &ww, &wx, &wbl, &wh);
+              int lw = 0, lx;
+              if (!line.empty()) { font->measure(line.c_str(), &lw, &lx, &wbl, &wh); int sw, sx, sbl, sh; font->measure(" ", &sw, &sx, &sbl, &sh); lw += sw; }
+              if (lw + ww > max_w && !line.empty()) {
+                it.print(cx, cy, font, color, align, line.c_str());
+                cy += line_h;
+                line = word;
+              } else {
+                if (!line.empty()) line += " ";
+                line += word;
+              }
+              word.clear();
+            }
+          } else {
+            word += *p;
+          }
+          p++;
+        }
+        if (!word.empty()) {
+          int ww, wh, wbl, wx;
+          font->measure(word.c_str(), &ww, &wx, &wbl, &wh);
+          int lw = 0, lx;
+          if (!line.empty()) { font->measure(line.c_str(), &lw, &lx, &wbl, &wh); int sw, sx, sbl, sh; font->measure(" ", &sw, &sx, &sbl, &sh); lw += sw; }
+          if (lw + ww > max_w && !line.empty()) {
+            it.print(cx, cy, font, color, align, line.c_str());
+            cy += line_h;
+            line = word;
+          } else {
+            if (!line.empty()) line += " ";
+            line += word;
+          }
+        }
+        if (!line.empty()) {
+          it.print(cx, cy, font, color, align, line.c_str());
+        }
+      };
+
+      int currentPage = id(display_page);
+      static int last_rendered_page = -1;
+      bool page_changed = (last_rendered_page != currentPage);
+      if (page_changed) last_rendered_page = currentPage;
+      // ═══════════════════════════════════════════════════════════════
+      // ▸ PAGE: Page 1
+      // ═══════════════════════════════════════════════════════════════
+      if (currentPage == 0) {
+        // page:name "Page 1"
+        // page:dark_mode "inherit"
+        // page:refresh_type "interval"
+        // page:refresh_time ""
+        // page:visible_from ""
+        // page:visible_to ""
+        // Clear screen for this page
+        if (page_changed) {
+          // Full clear on page change (prevents black artifacts)
+          it.filled_rectangle(0, 0, it.get_width(), it.get_height(), COLOR_WHITE);
+        } else {
+          // Fast clear for same-page updates
+          it.fill(COLOR_WHITE);
+        }
+        color_off = COLOR_WHITE;
+        color_on = COLOR_BLACK;
+        // widget:datetime id:w_msxllggcdykcu type:datetime x:40 y:40 w:120 h:50 color:"theme_auto"
+        {
+          auto now = id(ha_time).now();
+          it.strftime(100, 42, id(font_roboto_700_28), color_on, TextAlign::TOP_CENTER, "%H:%M", now);
+          it.strftime(100, 42 + 28 + 2, id(font_roboto_400_16), color_on, TextAlign::TOP_CENTER, "%a, %b %d", now);
+        }
+        // ────────────────────────────────────────
+        // widget:datetime id:w_msxllgm3lsoic type:datetime x:40 y:40 w:120 h:50 color:"theme_auto"
+        {
+          auto now = id(ha_time).now();
+          it.strftime(100, 42, id(font_roboto_700_28), color_on, TextAlign::TOP_CENTER, "%H:%M", now);
+          it.strftime(100, 42 + 28 + 2, id(font_roboto_400_16), color_on, TextAlign::TOP_CENTER, "%a, %b %d", now);
+        }
+      }
+
+globals:
+  - id: display_page
+    type: int
+    restore_value: true
+    initial_value: '0'
+  - id: page_refresh_default_s
+    type: int
+    restore_value: true
+    initial_value: '600'
+  - id: page_refresh_current_s
+    type: int
+    restore_value: false
+    initial_value: '60'
+  - id: initial_sensor_sync_pending
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+font:
+  - file:
+      type: gfonts
+      family: "Roboto"
+      weight: 700
+      italic: false
+    id: font_roboto_700_28
+    size: 28
+    glyphsets: [GF_Latin_Kernel]
+    ignore_missing_glyphs: true
+  - file:
+      type: gfonts
+      family: "Roboto"
+      weight: 400
+      italic: false
+    id: font_roboto_400_16
+    size: 16
+    glyphsets: [GF_Latin_Kernel]
+    ignore_missing_glyphs: true
+
+script:
+  - id: manage_run_and_sleep
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return !(id(ha_time).now().is_valid() && api_is_connected());'
+          then:
+            - logger.log: "Waiting for sync..."
+            - wait_until:
+                condition:
+                  lambda: 'return id(ha_time).now().is_valid() && api_is_connected();'
+                timeout: 120s
+      - if:
+          condition:
+            lambda: 'return id(initial_sensor_sync_pending);'
+          then:
+            - logger.log: "ESPHome Designer build: sig=ef73a2b4 mode=direct pages=1 widgets=2 types=datetime:2"
+            - logger.log: "OTA hint: if this build line does not match the YAML header, the device booted a different image or rolled back."
+            - logger.log: "Waiting 5s for initial sensor updates..."
+            - delay: 5s
+            - lambda: 'id(initial_sensor_sync_pending) = false;'
+      - lambda: |-
+          int interval = id(page_refresh_default_s);
+          id(page_refresh_current_s) = interval;
+      - delay: !lambda 'return id(page_refresh_current_s) * 1000;'
+      - script.execute: manage_run_and_sleep
